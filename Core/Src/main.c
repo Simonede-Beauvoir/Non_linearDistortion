@@ -57,7 +57,7 @@
 /* USER CODE BEGIN PV */
 int32_t mode;
 char THD[20] = {0};
-/* ==================== ??????FFT???? ==================== */
+/* ==================== ==================== */
 #define FFT_SIZE                   4096U
 #define ADC_DMA_BUFFER_SIZE        (FFT_SIZE * 2U)
 
@@ -131,7 +131,6 @@ typedef struct
 
 static FFT_MeasurementResult_t fft_result;
 
-char screen_command[64];//字符接收
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -467,8 +466,12 @@ int main(void)
     AmplifierMode_Init();
     tjcHMI_Init();
     FFT_MeasurementInit();
-  HAL_Delay(800);
+
+  tjcSetText("t2","Ready");
+    tjcSetText("t4", "0");
+  HAL_Delay(100);
   tjcClick("bt0",1);
+
   AmplifierMode_Set(0);
 
   if (HAL_ADCEx_Calibration_Start(&hadc1,ADC_CALIB_OFFSET,ADC_SINGLE_ENDED)!=HAL_OK) {
@@ -488,22 +491,27 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+      if (tjc_numFlag == 1U) {
+          int32_t new_mode;
+          new_mode = tjc_rxNum;
+          tjc_numFlag = 0U;
 
-      if (tjcReadString(screen_command,sizeof(screen_command)) == 1U) {
-          if ((screen_command[0] >= '0') && (screen_command[0] < ('0' + AMP_MODE_COUNT)) && (screen_command[1] == '\0')) {
-              mode = (int32_t)(screen_command[0] - '0');
-              tjcSetText("t2","Run");
-              if (AmplifierMode_Set((AmplifierMode_t)mode) == HAL_OK) {
+          if ((new_mode >=0)&&(new_mode <AMP_MODE_COUNT)) {
+              if (AmplifierMode_Set((AmplifierMode_t)new_mode) == HAL_OK) {
+                  mode = new_mode;
+                  tjcSetText("t2","Run");
+                  /** 模式切换后丢弃一个FFT数据块，等待模拟电路稳定*/
                   fft_discard_blocks = 1U;
                   fft_result.valid = 0U;
               }
           }
+
       }
     /*========================================================
        DMA 0-4095
     ========================================================*/
     if (adc_half_ready == 1U) {
-        adc_half_ready = 0U;//????
+        adc_half_ready = 0U;
         if (AmplifierMode_IsStable() == 1U) {
             if (fft_discard_blocks > 0U) {
                 fft_discard_blocks--;
@@ -533,7 +541,7 @@ int main(void)
                     snprintf(THD,sizeof(THD),"%.1f%%",fft_result.thd_percent);//??????????
                     tjcSetText("t4",THD);//??????THD
                     fft_result.valid = 0U;
-                    tjcSetText("t2","保持");
+                    tjcSetText("t2","Keep");
                 }
             }
         }

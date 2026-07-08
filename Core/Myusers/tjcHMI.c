@@ -27,10 +27,9 @@ extern UART_HandleTypeDef huart2;
 
 // --- 供外部主程序读取的全局变量 ---
 char tjc_rx_str[TJC_RX_MAX_LEN]; // 提取出的字符串本体
-uint8_t tjc_string_ready = 0;        // 字符串接收完成标志位 (1:完成, 0:未完成)
-
-int32_t tjc_rxNum = 0;              // 提取出的32位有符号纯数字
-uint8_t tjc_numFlag = 0;           // 数字接收完成标志位 (1:完成, 0:未完成)
+volatile uint8_t tjc_string_ready = 0;        // 字符串接收完成标志位 (1:完成, 0:未完成)
+volatile int32_t tjc_rxNum = 0;              // 提取出的32位有符号纯数字
+volatile uint8_t tjc_numFlag = 0;           // 数字接收完成标志位 (1:完成, 0:未完成)
 
 // --- 驱动内部使用的底层变量 ---
 uint8_t tjc_rx_buf[TJC_RX_MAX_LEN];  // 存放串口收到的原始十六进制数据的缓冲池
@@ -82,48 +81,156 @@ void tjcHMI_Init(void) {
   * @param  rx_data 接收到的单个字节数据
   * @note   必须在 HAL_UART_RxCpltCallback 中调用
   */
-void tjc_FeedRxByte(uint8_t rx_data) {
-    // 1. 将收到的字节放入原始缓冲池
+void tjc_FeedRxByte(uint8_t rx_data)
+{
+    uint8_t frame_len;
+    uint8_t str_len;
+
+    /* 防止写入越界 */
+    if (tjc_rx_index >= TJC_RX_MAX_LEN)
+    {
+        tjc_rx_index = 0U;
+    }
+
+    /* 保存当前收到的字节 */
     tjc_rx_buf[tjc_rx_index++] = rx_data;
 
-    // 2. 检查是否凑齐了官方的结束符: 连续三个 0xFF
-    if (tjc_rx_index >= 3 &&
-        tjc_rx_buf[tjc_rx_index - 1] == 0xFF &&
-        tjc_rx_buf[tjc_rx_index - 2] == 0xFF &&
-        tjc_rx_buf[tjc_rx_index - 3] == 0xFF)
+    /*
+     * 检查帧结束符：
+     * FF FF FF
+     */
+    if ((tjc_rx_index >= 3U) &&
+        (tjc_rx_buf[tjc_rx_index - 1U] == 0xFFU) &&
+        (tjc_rx_buf[tjc_rx_index - 2U] == 0xFFU) &&
+        (tjc_rx_buf[tjc_rx_index - 3U] == 0xFFU))
     {
-        uint8_t frame_len = tjc_rx_index;
+        frame_len = tjc_rx_index;
 
-        // 【解析字符串包】：如果包头是 0x70，说明屏幕发来的是字符串 (例如执行了 get "run")
-        if (tjc_rx_buf[0] == 0x70)
+        /*
+         * 情况1：官方字符串返回包
+         *
+         * 格式：
+         * 70 + 字符串 + FF FF FF
+         */
+        if (tjc_rx_buf[0] == 0x70U)
         {
-            uint8_t str_len = frame_len - 4; // 计算字符串实际长度 (总长 减去 1个包头 和 3个0xFF)
-            memcpy(tjc_rx_str, &tjc_rx_buf[1], str_len); // 从第2个字节开始提取字符串本体
-            tjc_rx_str[str_len] = '\0';  // 补充 C 语言标准的字符串结束符
-            tjc_string_ready = 1;            // 立起标志位，通知主程序字符串已就绪
+            str_len = frame_len - 4U;
+
+            if (str_len >= TJC_RX_MAX_LEN)
+            {
+                str_len = TJC_RX_MAX_LEN - 1U;
+            }
+
+            memcpy(tjc_rx_str,
+                   &tjc_rx_buf[1],
+                   str_len);
+
+            tjc_rx_str[str_len] = '\0';
+            tjc_string_ready = 1U;
         }
 
-        // 【解析数字包】：如果包头是 0x71，说明屏幕发来的是纯数字 (例如执行了 get n0.val)
-        // 官方数字返回格式固定为 8 个字节：0x71 + 4字节数据 + 3个0xFF
-        else if (tjc_rx_buf[0] == 0x71 && frame_len == 8)
+        /*
+         * 情况2：官方数字返回包
+         *
+         * 格式：
+         * 71 + 4字节数字 + FF FF FF
+         */
+        else if ((tjc_rx_buf[0] == 0x71U) &&
+                 (frame_len == 8U))
         {
-            // 将 4 个字节(小端模式, 低位在前) 通过移位拼接成一个 32 位有符号整数
-            tjc_rxNum = (tjc_rx_buf[4] << 24) | (tjc_rx_buf[3] << 16) |
-                         (tjc_rx_buf[2] << 8)  | tjc_rx_buf[1];
-            tjc_numFlag = 1;               // 立起标志位，通知主程序数字已就绪
+            uint32_t value;
+
+            value =
+                ((uint32_t)tjc_rx_buf[1])        |
+                ((uint32_t)tjc_rx_buf[2] << 8U)  |
+                ((uint32_t)tjc_rx_buf[3] << 16U) |
+                ((uint32_t)tjc_rx_buf[4] << 24U);
+
+            tjc_rxNum = (int32_t)value;
+            tjc_numFlag = 1U;
         }
 
-        // 成功解析一帧后，将索引清零，准备接收下一个完整报文
-        tjc_rx_index = 0;
-    }
-    // 3. 溢出保护：如果一直没收到连续的三个 0xFF 导致缓冲区快满了，直接清空防止内存越界
-    else if (tjc_rx_index >= TJC_RX_MAX_LEN)
-    {
-        tjc_rx_index = 0;
+        /*
+         * 情况3：普通ASCII字符串
+         *
+         * 格式：
+         * 字符串 + FF FF FF
+         *
+         * 例如：
+         * 30 FF FF FF              -> "0"
+         * 73 74 61 72 74 FF FF FF  -> "start"
+         */
+        else
+        {
+            /* 去掉最后三个FF结束符 */
+            str_len = frame_len - 3U;
+
+            if (str_len >= TJC_RX_MAX_LEN)
+            {
+                str_len = TJC_RX_MAX_LEN - 1U;
+            }
+
+            memcpy(tjc_rx_str,
+                   tjc_rx_buf,
+                   str_len);
+
+            tjc_rx_str[str_len] = '\0';
+            tjc_string_ready = 1U;
+        }
+
+        /* 当前帧处理完毕 */
+        tjc_rx_index = 0U;
     }
 
-    // 重新开启下一次接收中断，形成闭环
-    HAL_UART_Receive_IT(TJC_HUART, &tjc_rx_temp, 1);
+    /* 重新启动下一字节接收 */
+    HAL_UART_Receive_IT(TJC_HUART,
+                        &tjc_rx_temp,
+                        1U);
+}
+uint8_t tjcReadString(char *output, uint16_t output_size)
+{
+    uint16_t copy_len;
+    uint32_t primask;
+    if ((output == NULL) || (output_size == 0U))
+    {
+        return 0U;
+    }
+    if (tjc_string_ready == 0U)
+    {
+        return 0U;
+    }
+    primask = __get_PRIMASK();
+    __disable_irq();
+    copy_len = (uint16_t)strlen(tjc_rx_str);
+    if (copy_len >= output_size)
+    {
+        copy_len = output_size - 1U;
+    }
+    memcpy(output, tjc_rx_str, copy_len);
+    output[copy_len] = '\0';
+    tjc_string_ready = 0U;
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+    return 1U;
+}
+
+uint8_t tjcStringEquals(const char *target)
+{
+    if (target == NULL)
+    {
+        return 0U;
+    }
+    if (tjc_string_ready == 0U)
+    {
+        return 0U;
+    }
+    if (strcmp(tjc_rx_str, target) == 0)
+    {
+        return 1U;
+    }
+    return 0U;
 }
 
 // ==========================================
@@ -178,4 +285,15 @@ void tjcChangePage(const char *pageName) {
 // 快捷 API：触发屏幕上某个控件的点击事件
 void tjcClick(const char *objName, uint8_t eventType) {
     tjcPrintf("click %s,%d", objName, eventType);
+}
+
+/**
+ * @brief UART接收完成回调
+ */
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+    if (huart == TJC_HUART)
+    {
+        tjc_FeedRxByte(tjc_rx_temp);
+    }
 }

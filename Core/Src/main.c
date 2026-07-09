@@ -57,6 +57,7 @@
 /* USER CODE BEGIN PV */
 int32_t mode;
 char THD[20] = {0};
+static volatile uint8_t amplifier_stable_debug = 0U;
 /* ==================== ==================== */
 #define FFT_SIZE                   4096U
 #define ADC_DMA_BUFFER_SIZE        (FFT_SIZE * 2U)
@@ -95,9 +96,9 @@ char THD[20] = {0};
  * 0??4095???????
  * 4096??8191???????
  *32??????????STM32H7??????*/
+__attribute__((section(".dma_buffer")))
 __attribute__((aligned(32)))
 uint16_t adc_dma_buffer[ADC_DMA_BUFFER_SIZE];
-
 /* FFT?????????????? */
 static float32_t fft_input[FFT_SIZE];
 static float32_t fft_output[FFT_SIZE];
@@ -130,6 +131,35 @@ typedef struct
 } FFT_MeasurementResult_t;
 
 static FFT_MeasurementResult_t fft_result;
+
+
+volatile uint32_t adc_half_count = 0U;
+volatile uint32_t adc_full_count = 0U;
+volatile uint32_t fft_call_count = 0U;
+
+volatile uint8_t fft_debug_stage = 0U;
+
+volatile uint16_t adc_debug_min = 0U;
+volatile uint16_t adc_debug_max = 0U;
+
+volatile HAL_StatusTypeDef adc_start_status = HAL_ERROR;
+volatile HAL_StatusTypeDef tim_start_status = HAL_ERROR;
+
+volatile uint32_t dma_remaining_debug = 0U;
+
+
+volatile uint32_t tim2_cnt_debug = 0U;
+volatile uint32_t tim2_enabled_debug = 0U;
+
+volatile uint32_t adc_started_debug = 0U;
+
+volatile uint32_t adc_error_count = 0U;
+volatile uint32_t adc_error_code = 0U;
+volatile uint32_t dma_error_code = 0U;
+
+volatile uint32_t adc_buffer_addr_debug = 0U;
+volatile HAL_DMA_StateTypeDef dma_state_debug =
+    HAL_DMA_STATE_RESET;
 
 /* USER CODE END PV */
 
@@ -315,6 +345,8 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
             adc_max = adc_data[i];
         }
     }
+    adc_debug_min = adc_min;
+    adc_debug_max = adc_max;
 
     adc_mean = (float)adc_sum /
                (float)FFT_SIZE;
@@ -478,11 +510,24 @@ int main(void)
       Error_Handler();
   }
     /**ADC|DMA开启以后再开启TIM2**/
-    if (HAL_ADC_Start_DMA(&hadc1,(uint32_t *)adc_dma_buffer,ADC_DMA_BUFFER_SIZE) != HAL_OK)
+    adc_buffer_addr_debug =
+    (uint32_t)&adc_dma_buffer[0];
+
+    adc_start_status =
+        HAL_ADC_Start_DMA(&hadc1,
+                          (uint32_t *)adc_dma_buffer,
+                          ADC_DMA_BUFFER_SIZE);
+
+    if (adc_start_status != HAL_OK)
     {
         Error_Handler();
     }
-    if (HAL_TIM_Base_Start(&htim2) != HAL_OK) {
+
+    tim_start_status =
+        HAL_TIM_Base_Start(&htim2);
+
+    if (tim_start_status != HAL_OK)
+    {
         Error_Handler();
     }
   /* USER CODE END 2 */
@@ -491,6 +536,24 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+      tim2_cnt_debug =
+    __HAL_TIM_GET_COUNTER(&htim2);
+
+      tim2_enabled_debug =
+          ((TIM2->CR1 & TIM_CR1_CEN) != 0U) ? 1U : 0U;
+
+      adc_started_debug =
+          ((ADC1->CR & ADC_CR_ADSTART) != 0U) ? 1U : 0U;
+
+      if (hadc1.DMA_Handle != NULL)
+      {
+          dma_remaining_debug =
+              __HAL_DMA_GET_COUNTER(hadc1.DMA_Handle);
+          dma_state_debug =
+        HAL_DMA_GetState(hadc1.DMA_Handle);
+
+
+      }
       if (tjc_numFlag == 1U) {
           int32_t new_mode;
           new_mode = tjc_rxNum;
@@ -510,42 +573,81 @@ int main(void)
     /*========================================================
        DMA 0-4095
     ========================================================*/
-    if (adc_half_ready == 1U) {
-        adc_half_ready = 0U;
-        if (AmplifierMode_IsStable() == 1U) {
-            if (fft_discard_blocks > 0U) {
-                fft_discard_blocks--;
-            }
-            else {
-                FFT_ProcessBlock(&adc_dma_buffer[0]);
-                if (fft_result.valid == 1U) {
-                    snprintf(THD,sizeof(THD),"%.1f%%",fft_result.thd_percent);//??????????
-                    tjcSetText("t4",THD);//??????THD
+      if (adc_half_ready == 1U)
+      {
+          adc_half_ready = 0U;
+          fft_debug_stage = 1U;
 
-                }
-            }
-        }
-    }
+          if (fft_discard_blocks > 0U)
+          {
+              fft_discard_blocks--;
+              fft_debug_stage = 2U;
+          }
+          else
+          {
+              fft_debug_stage = 3U;
+              fft_call_count++;
+
+              FFT_ProcessBlock(&adc_dma_buffer[0]);
+
+              if (fft_result.valid == 1U)
+              {
+                  fft_debug_stage = 4U;
+
+                  snprintf(THD,
+                           sizeof(THD),
+                           "%.1f%%",
+                           fft_result.thd_percent);
+
+                  tjcSetText("t4", THD);
+                  tjcSetText("t2", "FFT_OK");
+              }
+              else
+              {
+                  fft_debug_stage = 5U;
+                  tjcSetText("t2", "FFT_INVALID");
+              }
+          }
+      }
     /** ========================================================
       DMA 4096-8191
     ========================================================*/
-    if (adc_full_ready == 1U) {
-        adc_full_ready = 0U;
-        if (AmplifierMode_IsStable() == 1U) {
-            if (fft_discard_blocks > 0U) {
-                fft_discard_blocks--;
-            }
-            else {
-                FFT_ProcessBlock(&adc_dma_buffer[FFT_SIZE]);
-                if (fft_result.valid == 1U) {
-                    snprintf(THD,sizeof(THD),"%.1f%%",fft_result.thd_percent);//??????????
-                    tjcSetText("t4",THD);//??????THD
-                    fft_result.valid = 0U;
-                    tjcSetText("t2","Keep");
-                }
-            }
-        }
-    }
+      if (adc_full_ready == 1U)
+      {
+          adc_full_ready = 0U;
+          fft_debug_stage = 11U;
+
+          if (fft_discard_blocks > 0U)
+          {
+              fft_discard_blocks--;
+              fft_debug_stage = 12U;
+          }
+          else
+          {
+              fft_debug_stage = 13U;
+              fft_call_count++;
+
+              FFT_ProcessBlock(&adc_dma_buffer[FFT_SIZE]);
+
+              if (fft_result.valid == 1U)
+              {
+                  fft_debug_stage = 14U;
+
+                  snprintf(THD,
+                           sizeof(THD),
+                           "%.1f%%",
+                           fft_result.thd_percent);
+
+                  tjcSetText("t4", THD);
+                  tjcSetText("t2", "FFT_OK");
+              }
+              else
+              {
+                  fft_debug_stage = 15U;
+                  tjcSetText("t2", "FFT_INVALID");
+              }
+          }
+      }
 
     /* USER CODE END WHILE */
 
@@ -614,21 +716,37 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-/**DMA????4096?????????*/
-void HAL_ADC_ConvHalfCpltCallback(
-    ADC_HandleTypeDef *hadc)
+void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
 {
     if (hadc->Instance == ADC1)
     {
+        adc_error_count++;
+
+        adc_error_code =
+            HAL_ADC_GetError(hadc);
+
+        if (hadc->DMA_Handle != NULL)
+        {
+            dma_error_code =
+                HAL_DMA_GetError(hadc->DMA_Handle);
+        }
+    }
+}
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance == ADC1)
+    {
+        adc_half_count++;
         adc_half_ready = 1U;
     }
 }
-/** DMA????4096?????????*/
-void HAL_ADC_ConvCpltCallback(
-    ADC_HandleTypeDef *hadc)
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
     if (hadc->Instance == ADC1)
     {
+        adc_full_count++;
         adc_full_ready = 1U;
     }
 }

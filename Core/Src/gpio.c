@@ -49,10 +49,8 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, T_CTL_Pin|B_CTL_Pin|JB_Pin, GPIO_PIN_SET);
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, N_CTL_Pin|BIDIR_CTRL_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOD, T_CTL_Pin|N_CTL_Pin|B_CTL_Pin|BIDIR_CTRL_Pin
+                          |JB_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pins : T_CTL_Pin N_CTL_Pin B_CTL_Pin */
   GPIO_InitStruct.Pin = T_CTL_Pin|N_CTL_Pin|B_CTL_Pin;

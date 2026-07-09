@@ -8,8 +8,8 @@
  *
  * 如果实测逻辑相反，只需要交换下面两个宏。
  */
-#define JB_AB_LEVEL    GPIO_PIN_SET
-#define JB_B_LEVEL     GPIO_PIN_RESET
+#define JB_AB_LEVEL    GPIO_PIN_RESET
+#define JB_B_LEVEL     GPIO_PIN_SET
 
 /*
  * BIDIR_CTRL逻辑：
@@ -30,72 +30,67 @@ static AmplifierMode_t current_mode = AMP_MODE_COUNT;
 static uint32_t mode_change_tick = 0U;
 
 
-/**
- * @brief 选择顶部失真的Q2静态工作点
+/*
+ * ============================================================
+ * Q2 偏置支路选择逻辑
+ * ============================================================
+ * T_CTL / N_CTL / B_CTL 必须配置为开漏输出。
  *
- * 控制顺序：
- * 1. 先把新支路T_CTL拉低；
- * 2. 再释放其他支路。
- *
- * 避免切换过程中三个偏置支路同时断开。
+ * GPIO_PIN_RESET -> 开漏导通，该支路接地，参与偏置
+ * GPIO_PIN_SET   -> 开漏关闭，该支路释放，高阻
  */
+#define BIAS_GPIO_PORT      T_CTL_GPIO_Port
+
+#define BIAS_TOP_PIN        T_CTL_Pin
+#define BIAS_NORMAL_PIN     N_CTL_Pin
+#define BIAS_BOTTOM_PIN     B_CTL_Pin
+
+#define BIAS_ALL_PINS       (BIAS_TOP_PIN | BIAS_NORMAL_PIN | BIAS_BOTTOM_PIN)
+
+
+static void Bias_SelectPin(uint16_t selected_pin)
+{
+    uint32_t bsrr;
+    uint16_t released_pins;
+
+    if ((selected_pin != BIAS_TOP_PIN) &&
+        (selected_pin != BIAS_NORMAL_PIN) &&
+        (selected_pin != BIAS_BOTTOM_PIN))
+    {
+        return;
+    }
+
+    /*
+     * 未选中的支路：ODR = 1，开漏释放，高阻
+     * 选中的支路：  ODR = 0，开漏导通，接地
+     *
+     * BSRR低16位写1：置位
+     * BSRR高16位写1：复位
+     */
+    released_pins = (uint16_t)(BIAS_ALL_PINS & (uint16_t)(~selected_pin));
+
+    bsrr = (uint32_t)released_pins;
+    bsrr |= ((uint32_t)selected_pin << 16U);
+
+    BIAS_GPIO_PORT->BSRR = bsrr;
+}
+
+
 static void Bias_SelectTop(void)
 {
-    /* 选中顶部支路 */
-    HAL_GPIO_WritePin(T_CTL_GPIO_Port,
-                      T_CTL_Pin,
-                      GPIO_PIN_RESET);
-
-    /* 释放另外两个支路 */
-    HAL_GPIO_WritePin(N_CTL_GPIO_Port,
-                      N_CTL_Pin,
-                      GPIO_PIN_SET);
-
-    HAL_GPIO_WritePin(B_CTL_GPIO_Port,
-                      B_CTL_Pin,
-                      GPIO_PIN_SET);
+    Bias_SelectPin(BIAS_TOP_PIN);
 }
 
 
-/**
- * @brief 选择正常静态工作点
- */
 static void Bias_SelectNormal(void)
 {
-    /* 先选中正常支路 */
-    HAL_GPIO_WritePin(N_CTL_GPIO_Port,
-                      N_CTL_Pin,
-                      GPIO_PIN_RESET);
-
-    /* 再释放其他支路 */
-    HAL_GPIO_WritePin(T_CTL_GPIO_Port,
-                      T_CTL_Pin,
-                      GPIO_PIN_SET);
-
-    HAL_GPIO_WritePin(B_CTL_GPIO_Port,
-                      B_CTL_Pin,
-                      GPIO_PIN_SET);
+    Bias_SelectPin(BIAS_NORMAL_PIN);
 }
 
 
-/**
- * @brief 选择底部失真的Q2静态工作点
- */
 static void Bias_SelectBottom(void)
 {
-    /* 先选中底部支路 */
-    HAL_GPIO_WritePin(B_CTL_GPIO_Port,
-                      B_CTL_Pin,
-                      GPIO_PIN_RESET);
-
-    /* 再释放其他支路 */
-    HAL_GPIO_WritePin(T_CTL_GPIO_Port,
-                      T_CTL_Pin,
-                      GPIO_PIN_SET);
-
-    HAL_GPIO_WritePin(N_CTL_GPIO_Port,
-                      N_CTL_Pin,
-                      GPIO_PIN_SET);
+    Bias_SelectPin(BIAS_BOTTOM_PIN);
 }
 
 
@@ -145,29 +140,15 @@ static void OutputStage_SetB(void)
 
 void AmplifierMode_Init(void)
 {
-    /*
-     * 上电先关闭高增益，避免Q2产生严重削顶。
-     */
-    Gain_SetNormal();
+    current_mode = AMP_MODE_COUNT;
 
-    /*
-     * 默认使用AB类输出，减小交越失真。
-     */
-    OutputStage_SetAB();
-
-    /*
-     * 默认选择正常静态工作点。
-     */
-    Bias_SelectNormal();
-
-    current_mode = AMP_MODE_NORMAL;
-    mode_change_tick = HAL_GetTick();
+    (void)AmplifierMode_Set(AMP_MODE_NORMAL);
 }
 
 
 HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
 {
-    if (mode >= AMP_MODE_COUNT)
+    if ((uint32_t)mode >= (uint32_t)AMP_MODE_COUNT)
     {
         return HAL_ERROR;
     }

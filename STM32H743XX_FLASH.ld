@@ -73,7 +73,14 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 /* Define output sections */
 SECTIONS
 {
+
   /* The startup code goes first into FLASH */
+  .dma_buffer (NOLOAD) :
+  {
+      . = ALIGN(32);
+      *(.dma_buffer)
+      . = ALIGN(32);
+  } > RAM_D2
   .isr_vector :
   {
     . = ALIGN(4);

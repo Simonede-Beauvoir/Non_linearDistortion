@@ -8,7 +8,6 @@
   *
   * Copyright (c) 2026 STMicroelectronics.
   * All rights reserved.
-  *
   * This software is licensed under terms that can be found in the LICENSE file
   * in the root directory of this software component.
   * If no LICENSE file comes with this software, it is provided AS-IS.
@@ -58,11 +57,11 @@
 int32_t mode;
 char THD[20] = {0};
 static volatile uint8_t amplifier_stable_debug = 0U;
-/* ==================== ==================== */
+/* ==================== FFT测量参数==================== */
 #define FFT_SIZE                   4096U
 #define ADC_DMA_BUFFER_SIZE        (FFT_SIZE * 2U)
 
-// 200MHz / (0 + 1) / (6249 + 1) = 32000Hz
+// TIM2触发频率：200MHz / (0 + 1) / (6249 + 1) = 32000Hz
 #define TIM2_CLOCK_HZ              200000000.0f
 #define TIM2_PRESCALER             0U
 #define TIM2_PERIOD                6249U
@@ -71,59 +70,55 @@ static volatile uint8_t amplifier_stable_debug = 0U;
 (TIM2_CLOCK_HZ /               \
 ((TIM2_PRESCALER + 1.0f) *     \
 (TIM2_PERIOD + 1.0f)))
-/* 32kHz??????4096??FFT????????? */
+/* 32kHz采样率、4096点FFT时，1kHz信号对应的理论频点  */
 #define FUNDAMENTAL_BIN            128U
 #define SECOND_HARMONIC_BIN        256U
 #define THIRD_HARMONIC_BIN         384U
 #define FOURTH_HARMONIC_BIN        512U
 #define FIFTH_HARMONIC_BIN         640U
 /*
- * ?????????????????????????
- * ??8???????????62.5Hz??
+ * 基波频点搜索范围。
+ * 左右各搜索8个频点，对应约62.5Hz范围。
  */
 #define FUNDAMENTAL_SEARCH_WIDTH   8U
 /*
- * Hann?????????????????????
- * ?????????��??????????????????2?????
+ * Hann窗会造成频谱能量扩散。
+ * 计算谐波能量时，在中心频点左右各取2个频点累加。
  */
 #define HARMONIC_BAND_WIDTH        2U
 #define ADC_REFERENCE_VOLTAGE      3.3f
 #define ADC_FULL_SCALE             65535.0f
 
-#define ADC_FRONTEND_RATIO         1.0f//ADC??????
+#define ADC_FRONTEND_RATIO         0.725f//ADC输入系数
 
-/* ADC DMA????????8192??
- * 0??4095???????
- * 4096??8191???????
- *32??????????STM32H7??????*/
+/* ADC DMA缓冲区域*/
 __attribute__((section(".dma_buffer")))
 __attribute__((aligned(32)))
 uint16_t adc_dma_buffer[ADC_DMA_BUFFER_SIZE];
-/* FFT?????????????? */
+/* FFT计算缓冲区 */
 static float32_t fft_input[FFT_SIZE];
 static float32_t fft_output[FFT_SIZE];
 static float32_t hann_window[FFT_SIZE];
 
 static arm_rfft_fast_instance_f32 fft_instance;
 
-/* DMA??????????????? */
+/* DMA完成标志*/
 static volatile uint8_t adc_half_ready = 0U;
 static volatile uint8_t adc_full_ready = 0U;
 
-/*???��???????????????????FFT????? ?????????��??????��???????*/
 static volatile uint8_t fft_discard_blocks = 0U;
 
-/* FFT??????? */
+/* FFT测量结果结构体 */
 typedef struct
 {
   float thd_percent;
 
-  /*ADC??????????*/
+  /*ADC端测得的峰峰值 */
   float adc_vpp;
 
-  /* ??ADC????????????????????????*/
+  /* 根据ADC前端比例换算后的输出峰峰值*/
   float output_vpp;
-  /*???????????????????????????THD????��???��????????��?*/
+  /*基波和2~5次谐波幅值，主要用于调试THD计算*/
   float harmonic_magnitude[5];
   uint32_t fundamental_bin;
   float fundamental_frequency;
@@ -173,12 +168,12 @@ static void MPU_Config(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 /**
- * @brief ??????FFT???????
+ * @brief 获取指定FFT频点的功率
  *
- * CMSIS???FFT????????
+ * CMSIS实数FFT输出格式说明：
  *
- * fft_output[2*k]     = ??k??????
- * fft_output[2*k + 1] = ??k?????
+ * fft_output[2*k]     = 第k个频点的实部
+ * fft_output[2*k + 1] = 第k个频点的虚部
  */
 static float FFT_GetBinPower(uint32_t bin)
 {
@@ -199,10 +194,10 @@ static float FFT_GetBinPower(uint32_t bin)
 
 
 /**
- * @brief ??????????????????????
+ * @brief 获取指定频点附近一段频带的总功率
  *
- * @param center_bin ???????
- * @param half_width ?????????????????
+ * @param center_bin 中心频点
+ * @param half_width 中心频点左右累加的频点宽度
  */
 static float FFT_GetBandPower(uint32_t center_bin,
                               uint32_t half_width)
@@ -238,7 +233,7 @@ static float FFT_GetBandPower(uint32_t center_bin,
 
 
 /**
- * @brief ??1kHz??????????????????????
+ * @brief 在1kHz附近搜索实际基波所在频点
  */
 static uint32_t FFT_FindFundamentalBin(void)
 {
@@ -272,7 +267,7 @@ static uint32_t FFT_FindFundamentalBin(void)
 
 
 /**
- * @brief ?????4096??FFT??Hann??
+ * @brief 初始化4096点FFT和Hann窗
  */
 static void FFT_MeasurementInit(void)
 {
@@ -286,7 +281,7 @@ static void FFT_MeasurementInit(void)
     }
 
     /*
-     * Hann????
+     * Hann窗函数
      *
      * w[n] = 0.5 - 0.5*cos(2*pi*n/(N-1))
      */
@@ -305,7 +300,7 @@ static void FFT_MeasurementInit(void)
 
 
 /**
- * @brief ?????4096??????????FFT??THD????
+ * @brief 对4096点ADC数据进行FFT并计算THD
  */
 static void FFT_ProcessBlock(const uint16_t *adc_data)
 {
@@ -326,10 +321,10 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
     float adc_vpp;
 
     /*
-     * ?????????????????????????��???
+     * 计算ADC数据的平均值、最大值和最小值。
      *
-     * 4096 ?? 65535 = 268431360??
-     * ??????uint32_t??��??
+     * 4096 * 65535 = 268431360，
+     * 该结果不会超过uint32_t范围。
      */
     for (i = 0U; i < FFT_SIZE; i++)
     {
@@ -353,7 +348,7 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
 
 
     /*
-     * ?????????????????????Hann????
+     * 去除直流分量后乘以Hann窗
      */
     for (i = 0U; i < FFT_SIZE; i++)
     {
@@ -361,50 +356,40 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
             ((float)adc_data[i] - adc_mean) *
             hann_window[i];
     }
-
-
-    /*
-     * ???????????4096?????FFT??
-     */
+    /*执行实数FFT*/
     arm_rfft_fast_f32(&fft_instance,
                       fft_input,
                       fft_output,
                       0U);
 
 
-    /*
-     * ?????????1kHz????????????????
-     */
+    /*在1kHz附近搜索实际基波频点*/
     fundamental_bin = FFT_FindFundamentalBin();
 
-    /*
-     * ??????????????????????????��?????????
-     */
+    /* 根据基波频点计算2~5次谐波频点*/
     harmonic_bin[0] = fundamental_bin;
     harmonic_bin[1] = fundamental_bin * 2U;
     harmonic_bin[2] = fundamental_bin * 3U;
     harmonic_bin[3] = fundamental_bin * 4U;
     harmonic_bin[4] = fundamental_bin * 5U;
-    /* ??????��???????��???????*/
+    /* 如果5次谐波超过FFT有效频率范围，则本次结果无效*/
     if (harmonic_bin[4] >= (FFT_SIZE / 2U))
     {
         fft_result.valid = 0U;
         return;
     }
 
-
-    /* ???�????????��???????????????? */
+    /* 计算基波和各次谐波附近频带的功率 */
     for (i = 0U; i < 5U; i++)
     {
         harmonic_power[i] =
             FFT_GetBandPower(harmonic_bin[i],
                              HARMONIC_BAND_WIDTH);
-
         fft_result.harmonic_magnitude[i] =
             sqrtf(harmonic_power[i]);
     }
 
-    /* ??????��?????????��???????*/
+    /* 如果基波能量过低，则本次结果无效*/
     if (harmonic_power[0] < 1.0f)
     {
         fft_result.valid = 0U;
@@ -424,7 +409,7 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
         sqrtf(harmonic_sum /
               harmonic_power[0]);
 
-    /* ????ADC???????? */
+    /* 计算ADC输入端峰峰值 */
     adc_vpp =
         ((float)adc_max - (float)adc_min) *
         ADC_REFERENCE_VOLTAGE /
@@ -432,7 +417,7 @@ static void FFT_ProcessBlock(const uint16_t *adc_data)
 
     fft_result.adc_vpp = adc_vpp;
 
-    /* ????????????????????????? */
+    /* 根据前端分压/放大比例换算实际输出峰峰值 */
     if (ADC_FRONTEND_RATIO > 0.0f)
     {
         fft_result.output_vpp =
@@ -495,6 +480,12 @@ int main(void)
   MX_TIM2_Init();
   MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
+    HAL_GPIO_WritePin(MUX_S0_GPIO_Port, MUX_S0_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(MUX_S1_GPIO_Port, MUX_S1_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(MUX_S2_GPIO_Port, MUX_S2_Pin, GPIO_PIN_RESET);
+    __NOP();
+
+
     AmplifierMode_Init();
     tjcHMI_Init();
     FFT_MeasurementInit();
@@ -600,7 +591,7 @@ int main(void)
                            fft_result.thd_percent);
 
                   tjcSetText("t4", THD);
-                  tjcSetText("t2", "FFT_OK");
+                  tjcSetText("t2", "OK");
               }
               else
               {
@@ -639,7 +630,7 @@ int main(void)
                            fft_result.thd_percent);
 
                   tjcSetText("t4", THD);
-                  tjcSetText("t2", "FFT_OK");
+                  tjcSetText("t2", "OK");
               }
               else
               {

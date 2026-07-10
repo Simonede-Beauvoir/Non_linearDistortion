@@ -49,18 +49,15 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOD_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOD, T_CTL_Pin|N_CTL_Pin|B_CTL_Pin|BIDIR_CTRL_Pin
-                          |JB_Pin, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(GPIOD, MUX_S0_Pin|MUX_S2_Pin|BIDIR_CTRL_Pin, GPIO_PIN_RESET);
 
-  /*Configure GPIO pins : T_CTL_Pin N_CTL_Pin B_CTL_Pin */
-  GPIO_InitStruct.Pin = T_CTL_Pin|N_CTL_Pin|B_CTL_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOD, MUX_S1_Pin|JB_Pin, GPIO_PIN_SET);
 
-  /*Configure GPIO pins : BIDIR_CTRL_Pin JB_Pin */
-  GPIO_InitStruct.Pin = BIDIR_CTRL_Pin|JB_Pin;
+  /*Configure GPIO pins : MUX_S0_Pin MUX_S1_Pin MUX_S2_Pin BIDIR_CTRL_Pin
+                           JB_Pin */
+  GPIO_InitStruct.Pin = MUX_S0_Pin|MUX_S1_Pin|MUX_S2_Pin|BIDIR_CTRL_Pin
+                          |JB_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;

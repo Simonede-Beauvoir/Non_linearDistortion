@@ -1,101 +1,168 @@
 #include "amplifier_mode.h"
+
+
 /*
  * ============================================================
  * 输出级继电器逻辑
  * ============================================================
- * JB = SET   -> 继电器吸合，AB类
- * JB = RESET -> 继电器释放，B类，产生交越失真
+ * 根据实测：
+ * JB = RESET -> AB类
+ * JB = SET   -> B类，产生交越失真
  *
  * 如果实测逻辑相反，只需要交换下面两个宏。
  */
 #define JB_AB_LEVEL    GPIO_PIN_RESET
 #define JB_B_LEVEL     GPIO_PIN_SET
 
+
 /*
- * BIDIR_CTRL逻辑：
+ * ============================================================
+ * BIDIR_CTRL 逻辑
+ * ============================================================
  * RESET：AO3400A关闭，正常增益
- * SET：AO3400A导通，高增益，产生双向失真
+ * SET：  AO3400A导通，高增益，产生双向失真
  */
-#define BIDIR_NORMAL_LEVEL    GPIO_PIN_RESET
-#define BIDIR_HIGH_GAIN_LEVEL GPIO_PIN_SET
+#define BIDIR_NORMAL_LEVEL     GPIO_PIN_RESET
+#define BIDIR_HIGH_GAIN_LEVEL  GPIO_PIN_SET
+
+
+/*
+ * ============================================================
+ * 74HC4051 偏置支路选择逻辑
+ * ============================================================
+ *
+ * 硬件连接：
+ *
+ * PD0 -> 74HC4051 S0
+ * PD1 -> 74HC4051 S1
+ * PD2 -> 74HC4051 S2
+ *
+ * 74HC4051 公共端 COM/Z 接 GND
+ *
+ * Y1 -> T_CTL，对应顶部失真偏置支路
+ * Y2 -> N_CTL，对应正常偏置支路
+ * Y4 -> B_CTL，对应底部失真偏置支路
+ *
+ * 4051 通道选择规则：
+ *
+ * S2 S1 S0 = 0 0 1 -> Y1
+ * S2 S1 S0 = 0 1 0 -> Y2
+ * S2 S1 S0 = 1 0 0 -> Y4
+ *
+ * 注意：
+ * PD0 / PD1 / PD2 现在不再直接接 T_CTL / N_CTL / B_CTL，
+ * 而是作为 74HC4051 的地址控制脚。
+ *
+ * 因此 CubeMX 中 PD0 / PD1 / PD2 应配置为：
+ * Output Push Pull
+ * No pull-up and no pull-down
+ * Low speed
+ */
+
+
+/*
+ * 如果你在 CubeMX 中还保留原来的标签：
+ *
+ * PD0 -> T_CTL
+ * PD1 -> N_CTL
+ * PD2 -> B_CTL
+ *
+ * 那么这里直接复用原来的宏即可。
+ *
+ * 实际含义已经变为：
+ * T_CTL_Pin -> 4051_S0
+ * N_CTL_Pin -> 4051_S1
+ * B_CTL_Pin -> 4051_S2
+ */
+
+#define MUX_CH_TOP          1U    /* Y1：T_CTL */
+#define MUX_CH_NORMAL       2U    /* Y2：N_CTL */
+#define MUX_CH_BOTTOM       4U    /* Y4：B_CTL */
 
 
 /*
  * 当前模式。
- * 初始化前先放置一个非法值，确保Init时会真正执行切换。
+ * 初始化前先放置一个非法值，确保 Init 时会真正执行切换。
  */
 static AmplifierMode_t current_mode = AMP_MODE_COUNT;
+
 
 /* 最近一次切换模式的时间 */
 static uint32_t mode_change_tick = 0U;
 
 
-/*
- * ============================================================
- * Q2 偏置支路选择逻辑
- * ============================================================
- * T_CTL / N_CTL / B_CTL 必须配置为开漏输出。
- *
- * GPIO_PIN_RESET -> 开漏导通，该支路接地，参与偏置
- * GPIO_PIN_SET   -> 开漏关闭，该支路释放，高阻
+/**
+ * @brief  选择 74HC4051 的通道
+ * @param  channel: 0~7，对应 Y0~Y7
+ * @retval 无
  */
-#define BIAS_GPIO_PORT      T_CTL_GPIO_Port
-
-#define BIAS_TOP_PIN        T_CTL_Pin
-#define BIAS_NORMAL_PIN     N_CTL_Pin
-#define BIAS_BOTTOM_PIN     B_CTL_Pin
-
-#define BIAS_ALL_PINS       (BIAS_TOP_PIN | BIAS_NORMAL_PIN | BIAS_BOTTOM_PIN)
-
-
-static void Bias_SelectPin(uint16_t selected_pin)
+static void Mux4051_Select(uint8_t channel)
 {
-    uint32_t bsrr;
-    uint16_t released_pins;
-
-    if ((selected_pin != BIAS_TOP_PIN) &&
-        (selected_pin != BIAS_NORMAL_PIN) &&
-        (selected_pin != BIAS_BOTTOM_PIN))
-    {
-        return;
-    }
+    channel &= 0x07U;
 
     /*
-     * 未选中的支路：ODR = 1，开漏释放，高阻
-     * 选中的支路：  ODR = 0，开漏导通，接地
-     *
-     * BSRR低16位写1：置位
-     * BSRR高16位写1：复位
+     * channel bit0 -> S0
+     * channel bit1 -> S1
+     * channel bit2 -> S2
      */
-    released_pins = (uint16_t)(BIAS_ALL_PINS & (uint16_t)(~selected_pin));
+    HAL_GPIO_WritePin(MUX_S0_GPIO_Port,
+                      MUX_S0_Pin,
+                      (channel & 0x01U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    bsrr = (uint32_t)released_pins;
-    bsrr |= ((uint32_t)selected_pin << 16U);
+    HAL_GPIO_WritePin(MUX_S1_GPIO_Port,
+                      MUX_S1_Pin,
+                      (channel & 0x02U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    BIAS_GPIO_PORT->BSRR = bsrr;
-}
-
-
-static void Bias_SelectTop(void)
-{
-    Bias_SelectPin(BIAS_TOP_PIN);
-}
-
-
-static void Bias_SelectNormal(void)
-{
-    Bias_SelectPin(BIAS_NORMAL_PIN);
-}
-
-
-static void Bias_SelectBottom(void)
-{
-    Bias_SelectPin(BIAS_BOTTOM_PIN);
+    HAL_GPIO_WritePin(MUX_S2_GPIO_Port,
+                      MUX_S2_Pin,
+                      (channel & 0x04U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
 
 /**
- * @brief 设置Q2正常增益
+ * @brief 选择顶部失真的 Q2 静态工作点
+ *
+ * 4051 选择 Y1：
+ * S2 S1 S0 = 0 0 1
+ *
+ * Y1 接 GND，T_CTL 支路被选中。
+ */
+static void Bias_SelectTop(void)
+{
+    Mux4051_Select(MUX_CH_TOP);
+}
+
+
+/**
+ * @brief 选择正常静态工作点
+ *
+ * 4051 选择 Y2：
+ * S2 S1 S0 = 0 1 0
+ *
+ * Y2 接 GND，N_CTL 支路被选中。
+ */
+static void Bias_SelectNormal(void)
+{
+    Mux4051_Select(MUX_CH_NORMAL);
+}
+
+
+/**
+ * @brief 选择底部失真的 Q2 静态工作点
+ *
+ * 4051 选择 Y4：
+ * S2 S1 S0 = 1 0 0
+ *
+ * Y4 接 GND，B_CTL 支路被选中。
+ */
+static void Bias_SelectBottom(void)
+{
+    Mux4051_Select(MUX_CH_BOTTOM);
+}
+
+
+/**
+ * @brief 设置 Q2 正常增益
  */
 static void Gain_SetNormal(void)
 {
@@ -106,7 +173,7 @@ static void Gain_SetNormal(void)
 
 
 /**
- * @brief 设置Q2高增益
+ * @brief 设置 Q2 高增益
  */
 static void Gain_SetHigh(void)
 {
@@ -117,7 +184,7 @@ static void Gain_SetHigh(void)
 
 
 /**
- * @brief 设置输出级为AB类
+ * @brief 设置输出级为 AB 类
  */
 static void OutputStage_SetAB(void)
 {
@@ -128,7 +195,7 @@ static void OutputStage_SetAB(void)
 
 
 /**
- * @brief 设置输出级为B类
+ * @brief 设置输出级为 B 类
  */
 static void OutputStage_SetB(void)
 {
@@ -138,6 +205,9 @@ static void OutputStage_SetB(void)
 }
 
 
+/**
+ * @brief 放大器模式控制初始化
+ */
 void AmplifierMode_Init(void)
 {
     current_mode = AMP_MODE_COUNT;
@@ -146,6 +216,11 @@ void AmplifierMode_Init(void)
 }
 
 
+/**
+ * @brief  设置放大器模式
+ * @param  mode: 目标模式
+ * @retval HAL_OK / HAL_ERROR
+ */
 HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
 {
     if ((uint32_t)mode >= (uint32_t)AMP_MODE_COUNT)
@@ -165,8 +240,8 @@ HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
     /*
      * 每次切换前，先恢复成较安全的状态：
      *
-     * 1. 关闭Q2高增益；
-     * 2. 输出级恢复AB类。
+     * 1. 关闭 Q2 高增益；
+     * 2. 输出级恢复 AB 类；
      *
      * 然后再设置目标模式。
      */
@@ -177,18 +252,36 @@ HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
     {
         case AMP_MODE_NORMAL:
         {
+            /*
+             * 正常模式：
+             * Y2 -> N_CTL 接地
+             * 正常增益
+             * AB 类输出级
+             */
             Bias_SelectNormal();
             break;
         }
 
         case AMP_MODE_TOP_CLIP:
         {
+            /*
+             * 顶部失真：
+             * Y1 -> T_CTL 接地
+             * 正常增益
+             * AB 类输出级
+             */
             Bias_SelectTop();
             break;
         }
 
         case AMP_MODE_BOTTOM_CLIP:
         {
+            /*
+             * 底部失真：
+             * Y4 -> B_CTL 接地
+             * 正常增益
+             * AB 类输出级
+             */
             Bias_SelectBottom();
             break;
         }
@@ -197,7 +290,9 @@ HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
         {
             /*
              * 双向失真：
-             * 正常静态工作点 + Q2高增益 + AB类输出级
+             * Y2 -> N_CTL 接地
+             * Q2 高增益
+             * AB 类输出级
              */
             Bias_SelectNormal();
             Gain_SetHigh();
@@ -208,7 +303,9 @@ HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
         {
             /*
              * 交越失真：
-             * 正常静态工作点 + 正常增益 + B类输出级
+             * Y2 -> N_CTL 接地
+             * 正常增益
+             * B 类输出级
              */
             Bias_SelectNormal();
             OutputStage_SetB();
@@ -228,12 +325,18 @@ HAL_StatusTypeDef AmplifierMode_Set(AmplifierMode_t mode)
 }
 
 
+/**
+ * @brief 获取当前模式
+ */
 AmplifierMode_t AmplifierMode_Get(void)
 {
     return current_mode;
 }
 
 
+/**
+ * @brief 判断模式切换后是否已经稳定
+ */
 uint8_t AmplifierMode_IsStable(void)
 {
     uint32_t elapsed_time;
@@ -249,6 +352,9 @@ uint8_t AmplifierMode_IsStable(void)
 }
 
 
+/**
+ * @brief 获取模式名称字符串
+ */
 const char *AmplifierMode_GetName(AmplifierMode_t mode)
 {
     switch (mode)
